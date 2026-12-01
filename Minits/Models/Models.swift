@@ -14,6 +14,11 @@ final class Member {
     /// Which avatar colour the member has, kept so removing someone doesn't recolour everyone after them.
     /// nil for members saved before colours were stored, until `Member.fillInColors` gives them the one they had.
     var colorIndex: Int?
+    /// What they've sounded like in checked meetings (an average voiceprint), learned so they're recognised better
+    /// at the real table than from the voice sample alone. Cleared when the voice is re-recorded or forgotten.
+    var meetingVoiceprint: Data?
+    /// How many seconds of checked meeting speech `meetingVoiceprint` comes from.
+    var meetingVoiceSeconds: Double = 0
 
     init(name: String, role: String, sortOrder: Int = 0) {
         self.id = UUID()
@@ -27,6 +32,26 @@ final class Member {
     var embedding: [Float]? {
         get { voiceprint.map(Data.toFloats) }
         set { voiceprint = newValue.map(Data.fromFloats) }
+    }
+
+    var meetingEmbedding: [Float]? {
+        get { meetingVoiceprint.map(Data.toFloats) }
+        set { meetingVoiceprint = newValue.map(Data.fromFloats) }
+    }
+
+    /// Every voiceprint to match them against: the voice sample, then what they sounded like in meetings. Empty
+    /// without a voice sample.
+    var voiceprints: [[Float]] {
+        guard let embedding else { return [] }
+        return [embedding] + (meetingEmbedding.map { [$0] } ?? [])
+    }
+
+    /// Saves a new voice sample. What was learned from meetings goes with the old one.
+    func saveVoice(_ embedding: [Float], at date: Date = Date()) {
+        self.embedding = embedding
+        voiceSavedAt = date
+        meetingVoiceprint = nil
+        meetingVoiceSeconds = 0
     }
 
     var initials: String {
@@ -81,6 +106,8 @@ extension Member {
     func forgetVoice(in context: ModelContext) {
         voiceprint = nil
         voiceSavedAt = nil
+        meetingVoiceprint = nil
+        meetingVoiceSeconds = 0
         try? context.save()
     }
 }
@@ -139,6 +166,8 @@ final class Meeting {
     /// Members who were present (had their voice on file when the meeting started).
     var attendeeIDs: [UUID] = []
     var minutes: String?
+    /// Whether this meeting's checked lines have been used to learn how its members sound (once per meeting).
+    var learnedVoices: Bool = false
     @Relationship(deleteRule: .cascade, inverse: \TranscriptLine.meeting)
     var lines: [TranscriptLine] = []
 
@@ -193,6 +222,12 @@ final class TranscriptLine {
     /// When each word of `text` starts, in seconds, so a line can be split exactly where a second voice comes in.
     /// Empty for lines transcribed before Minits kept them (a split then estimates the time).
     var wordStarts: [Double] = []
+    /// How Review asks about it (`ReviewKind`); nil for one line at a time, as lines from before it existed are.
+    var reviewKindRaw: String?
+    /// Lines from the same voice share a group, so Review can ask about them once. Nil for older lines.
+    var voiceGroup: String?
+    /// The line's own voiceprint (raw Float bytes), used to learn each member's voice once the meeting is checked.
+    var voiceprint: Data?
     var meeting: Meeting?
 
     init(start: Double, end: Double, text: String) {

@@ -9,6 +9,8 @@ import SwiftUI
 /// the cassette deck (`CassetteDeck`) pinned above it, playing the whole meeting, then a Motions only toggle and a
 /// Share key; the line being played is marked with a lit lamp and the list follows it. Each line is a sunken tray: the speaker, the time on an LCD chip and a
 /// play key; a flagged line has an amber lamp and the reason, and its choices are keys, the current guess lit.
+/// Review asks about a whole voice once (`VoiceGroupCard`) and sets probable background talk aside in one pile
+/// (`BackgroundTray`); any line can be deleted, after a question.
 struct ReviewView: View {
     @Environment(\.modelContext) private var context
     @Bindable var meeting: Meeting
@@ -21,6 +23,15 @@ struct ReviewView: View {
     @State private var namingGuest: TranscriptLine?
     @State private var guestName = ""
     @State private var splitting: TranscriptLine?
+    @State private var deleting: Deletion?
+
+    /// Lines to delete once the question's answered, and how to ask.
+    struct Deletion: Identifiable {
+        let id = UUID()
+        let lines: [TranscriptLine]
+        let title: String
+        let message: String
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,8 +46,34 @@ struct ReviewView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         intro
-                        ForEach(visibleLines) { line in
-                            card(line)
+                        if showAll {
+                            ForEach(visibleLines) { line in
+                                card(line)
+                            }
+                        } else {
+                            let items = meeting.reviewItems
+                            if !items.background.isEmpty {
+                                BackgroundTray(
+                                    lines: items.background, playingLineID: player.playingLineID,
+                                    play: playClip,
+                                    keep: { lines in meeting.keep(lines); refreshStatus() },
+                                    delete: { lines in askToDelete(background: lines) })
+                            }
+                            ForEach(items.voices) { group in
+                                VoiceGroupCard(
+                                    group: group, members: members, playingLineID: player.playingLineID,
+                                    play: playClip,
+                                    choose: { lines, member in meeting.assign(lines, to: member); refreshStatus() },
+                                    keep: { lines in meeting.keep(lines); refreshStatus() },
+                                    name: { line in
+                                        guestName = ""
+                                        namingGuest = line
+                                    },
+                                    delete: { lines in askToDelete(voice: lines) })
+                            }
+                            ForEach(items.lines) { line in
+                                card(line)
+                            }
                         }
                     }
                     .padding(20)
@@ -65,6 +102,16 @@ struct ReviewView: View {
                 split(line, atWord: index)
             }
         }
+        .confirmSheet(
+            item: $deleting,
+            title: { $0.title },
+            message: { $0.message },
+            confirmTitle: "Delete",
+            confirmSymbol: "trash",
+            cancelTitle: "Keep"
+        ) { deletion in
+            delete(deletion.lines)
+        }
         .alert("Who is \(namingGuest?.speakerName ?? "this")?", isPresented: Binding(
             get: { namingGuest != nil }, set: { if !$0 { namingGuest = nil } }
         )) {
@@ -75,7 +122,9 @@ struct ReviewView: View {
                 namingGuest = nil
             }
         } message: {
-            Text("Every line from \(namingGuest?.speakerName ?? "this voice") will use the name.")
+            Text(namingGuest.map { meeting.linesInVoice(of: $0).count > 1 } == true
+                 ? "Every line from \(namingGuest?.speakerName ?? "this voice") will use the name."
+                 : "This line will use the name.")
         }
     }
 
@@ -83,6 +132,11 @@ struct ReviewView: View {
     /// on Review it plays just that line.
     private func card(_ line: TranscriptLine) -> some View {
         let onDeck = showAll && deck.currentLineID == line.id
+        // An unknown voice can go all at once: everyone at the next table, say.
+        var deleteVoice: (() -> Void)?
+        if line.speakerID == nil {
+            deleteVoice = { askToDelete(voice: meeting.linesInVoice(of: line)) }
+        }
         return LineCard(
             line: line,
             members: members,
@@ -103,7 +157,13 @@ struct ReviewView: View {
                 guestName = ""
                 namingGuest = line
             },
-            split: { splitting = line })
+            split: { splitting = line },
+            delete: { askToDelete(line: line) },
+            deleteVoice: deleteVoice)
+    }
+
+    private func playClip(_ line: TranscriptLine) {
+        player.toggle(lineID: line.id, url: meeting.audioURL, from: line.start, to: line.end)
     }
 
     // MARK: Header
@@ -130,7 +190,7 @@ struct ReviewView: View {
                 HStack(alignment: .top, spacing: 12) {
                     Text(meeting.linesNeedingReview.isEmpty
                          ? "Every line has a speaker. Head to \(meeting.kind.documentName) when you're ready."
-                         : "Minits wasn't sure who said these. Tap play to listen, then pick who it was.")
+                         : "Minits wasn't sure who said these. Tap play to listen, then pick who it was. A voice is asked about once for all its lines, and anything that isn't part of the meeting can be deleted.")
                         .sk1Hint()
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -144,7 +204,7 @@ struct ReviewView: View {
 
     private var reviewLCD: some View {
         let ink = Color(sk1Hex: SK1.lcdInk)
-        let left = meeting.linesNeedingReview.count
+        let left = meeting.reviewItemCount
         return SKLCD {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -176,7 +236,7 @@ struct ReviewView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(left == 0
             ? "All checked, \(meeting.lines.count) lines"
-            : "\(left) of \(meeting.lines.count) lines to check"))
+            : "\(left) to check, \(meeting.lines.count) lines"))
     }
 
     private var visibleLines: [TranscriptLine] {
@@ -197,40 +257,70 @@ struct ReviewView: View {
     // MARK: Changes
 
     private func assign(_ line: TranscriptLine, to member: Member) {
-        line.speakerID = member.id
-        line.speakerName = member.name
-        confirm(line)
+        meeting.assign([line], to: member)
+        refreshStatus()
     }
 
     private func confirm(_ line: TranscriptLine) {
-        line.needsReview = false
-        line.reviewNote = nil
+        meeting.keep([line])
         refreshStatus()
     }
 
     private func renameGuest(_ line: TranscriptLine, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
-        let oldName = line.speakerName
-        let oldID = line.speakerID
-        // A guest's name applies to every line in their voice; a member line only changes itself.
-        let targets = oldID == nil
-            ? meeting.lines.filter { $0.speakerID == nil && $0.speakerName == oldName }
-            : [line]
+        // A guest's (or a voice's) name applies to every line in that voice; a member's line only changes itself.
+        let targets = meeting.linesInVoice(of: line)
         if let member = members.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            for other in targets {
-                other.speakerID = member.id
-                other.speakerName = member.name
-                other.needsReview = false
-                other.reviewNote = nil
-            }
+            meeting.assign(targets, to: member)
         } else {
             for other in targets {
                 other.speakerID = nil
                 other.speakerName = trimmed
-                other.needsReview = false
-                other.reviewNote = nil
+                other.markChecked()
             }
+        }
+        refreshStatus()
+    }
+
+    // MARK: Deleting
+
+    private var documentName: String { meeting.kind.documentName.lowercased() }
+
+    private func askToDelete(line: TranscriptLine) {
+        let words = LineSplit.words(line.text)
+        let quote = words.count > 12 ? words.prefix(12).joined(separator: " ") + "…" : line.text
+        deleting = Deletion(
+            lines: [line],
+            title: "Delete this line?",
+            message: "“\(quote)” comes out of the transcript, and the \(documentName) you draft from now on won't include it. The recording stays as it is. This can't be undone.")
+    }
+
+    private func askToDelete(voice lines: [TranscriptLine]) {
+        guard let first = lines.first else { return }
+        if lines.count == 1 { return askToDelete(line: first) }
+        deleting = Deletion(
+            lines: lines,
+            title: "Delete every line from \(first.speakerName)?",
+            message: "All \(lines.count) lines from this voice come out of the transcript, and the \(documentName) you draft from now on won't include them. The recording stays as it is. This can't be undone.")
+    }
+
+    private func askToDelete(background lines: [TranscriptLine]) {
+        guard let first = lines.first else { return }
+        if lines.count == 1 { return askToDelete(line: first) }
+        deleting = Deletion(
+            lines: lines,
+            title: "Delete \(lines.count) background lines?",
+            message: "They come out of the transcript, and the \(documentName) you draft from now on won't include them. The recording stays as it is. This can't be undone.")
+    }
+
+    private func delete(_ lines: [TranscriptLine]) {
+        let ids = Set(lines.map(\.id))
+        if let playing = player.playingLineID, ids.contains(playing) { player.stop() }
+        if let current = deck.currentLineID, ids.contains(current) { deck.pause() }
+        meeting.delete(lines, in: context)
+        if showAll {
+            deck.marks = meeting.sortedLines.map { MeetingPlayer.Mark(id: $0.id, start: $0.start, end: $0.end) }
         }
         refreshStatus()
     }
@@ -246,8 +336,10 @@ struct ReviewView: View {
         refreshStatus()
     }
 
+    /// Ready once nothing's left to check; the first time it is, Minits learns how everyone sounded.
     private func refreshStatus() {
-        meeting.status = meeting.linesNeedingReview.isEmpty ? .ready : .needsReview
+        meeting.updateReviewStatus()
+        meeting.learnVoices(from: members)
         try? context.save()
     }
 }
@@ -267,6 +359,10 @@ private struct LineCard: View {
     let nameGuest: () -> Void
     /// Opens the split sheet, for a line two people spoke.
     let split: () -> Void
+    /// Asks, then deletes the line.
+    let delete: () -> Void
+    /// For an unknown voice: asks, then deletes every line from it.
+    let deleteVoice: (() -> Void)?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.audioRoute) private var route
 
@@ -364,6 +460,13 @@ private struct LineCard: View {
                     .accessibilityLabel(Text("Split this line"))
                     .accessibilityHint(Text("For a line two people spoke: pick where the second one starts"))
                 }
+                Button(action: delete) {
+                    Label("Delete line…", systemImage: "trash")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                .buttonStyle(.sk1Key(.cream, size: .large))
+                .accessibilityHint(Text("For background talk or anything that isn't part of the meeting"))
             }
         }
     }
@@ -394,6 +497,14 @@ private struct LineCard: View {
                 Divider()
                 Button("Split this line…", systemImage: "scissors") { split() }
             }
+            Divider()
+            if !expanded {
+                Button("Delete line…", systemImage: "trash", role: .destructive) { delete() }
+            }
+            if let deleteVoice {
+                Button("Not in the meeting: delete all of \(line.speakerName)…", systemImage: "person.slash",
+                       role: .destructive) { deleteVoice() }
+            }
         } label: {
             label()
         }
@@ -406,14 +517,7 @@ private struct LineCard: View {
         return members.first { $0.id == id }
     }
 
-    private var colorIndex: Int? {
-        guard let id = line.speakerID, let index = members.firstIndex(where: { $0.id == id }) else { return nil }
-        return members[index].colorIndex ?? index
-    }
+    private var colorIndex: Int? { memberColor(line.speakerID, in: members) }
 
-    private var initials: String {
-        let parts = line.speakerName.split(separator: " ").prefix(2)
-        let letters = parts.compactMap(\.first).map(String.init).joined().uppercased()
-        return letters.isEmpty ? "?" : letters
-    }
+    private var initials: String { speakerInitials(line.speakerName) }
 }

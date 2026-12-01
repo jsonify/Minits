@@ -65,6 +65,9 @@ extension Meeting {
         second.speakerName = line.speakerName
         second.alternateSpeakerID = line.alternateSpeakerID
         second.confidence = line.confidence
+        second.voiceGroup = line.voiceGroup
+        // The line's voiceprint mixed two voices, so neither half keeps it.
+        line.voiceprint = nil
 
         line.end = halves.time
         line.text = halves.firstText
@@ -73,6 +76,7 @@ extension Meeting {
         for half in [line, second] {
             half.needsReview = true
             half.reviewNote = LineSplit.reviewNote
+            half.reviewKind = .line
         }
         lines.append(second)
         status = .needsReview

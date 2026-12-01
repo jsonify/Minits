@@ -276,8 +276,7 @@ struct VoiceSampleSheet: View {
         do {
             let embedding = try await VoiceEngine.shared.voiceprint(forSampleAt: url)
             modelsReady = true
-            member.embedding = embedding
-            member.voiceSavedAt = Date()
+            member.saveVoice(embedding)
             try? context.save()
             lookAlike = others
                 .compactMap { other -> (String, Float)? in

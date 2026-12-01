@@ -325,7 +325,7 @@ private extension Meeting {
         switch status {
         case .recording: return RowStatus(text: "Recording", color: .red, blinking: true)
         case .processing: return RowStatus(text: "Working", color: .teal, blinking: true)
-        case .needsReview: return RowStatus(text: "\(linesNeedingReview.count) to review", color: .warning, blinking: false)
+        case .needsReview: return RowStatus(text: "\(reviewItemCount) to review", color: .warning, blinking: false)
         case .ready:
             let text = minutes == nil ? "Transcript ready" : "\(kind.documentName) ready"
             return RowStatus(text: text, color: .teal, blinking: false)

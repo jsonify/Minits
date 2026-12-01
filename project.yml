@@ -108,7 +108,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: YES
 
-  # Unit tests for the evaluation scorer. Compiles Minits/Eval directly (no app host, no FluidAudio),
+  # Unit tests for the evaluation scorer and speaker attribution. Compiles Minits/Eval and
+  # Minits/Voice/SpeakerAttribution.swift directly (no app host, no FluidAudio),
   # so they run fast on a Mac: xcodebuild test -scheme MinitsEvalTests -destination 'platform=macOS'
   MinitsEvalTests:
     type: bundle.unit-test
@@ -116,6 +117,7 @@ targets:
     sources:
       - Tests/MinitsEvalTests
       - Minits/Eval
+      - Minits/Voice/SpeakerAttribution.swift
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
@@ -158,7 +160,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.jsonify.minits.screentests
 
   # Command-line speaker eval: `minits-eval run eval/`, `label <session>`, `compare a.json b.json`.
-  # Compiles VoiceEngine.swift and Minits/Eval directly, so the engine stays single-sourced with the app:
+  # Compiles VoiceEngine.swift, SpeakerAttribution.swift and Minits/Eval directly, so the engine stays single-sourced with the app:
   # xcodebuild -scheme minits-eval build
   minits-eval:
     type: tool
@@ -167,6 +169,7 @@ targets:
       - Tools/minits-eval
       - Minits/Eval
       - Minits/Voice/VoiceEngine.swift
+      - Minits/Voice/SpeakerAttribution.swift
     dependencies:
       - package: FluidAudio
       - package: swift-argument-parser
