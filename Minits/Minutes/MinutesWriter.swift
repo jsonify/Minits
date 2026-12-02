@@ -265,6 +265,39 @@ enum MinutesWriter {
             + "Fill in that part from the transcript."
     }
 
+    // MARK: Request for Claude
+
+    /// A request to paste into Claude (or another assistant): what to write, the meeting's details and the whole
+    /// transcript. Copied only when the person asks, so the meeting leaves the device only that way.
+    static func claudeRequest(_ input: MinutesInput) -> String {
+        let what = input.kind == .board ? "formal board meeting minutes" : "a meeting summary"
+        var text = """
+            Please write \(what) from the transcript below. Reply with just the \(input.kind == .board ? "minutes" : "summary") \
+            as plain text, so I can paste it straight back into the app.
+
+            \(Prompts.document(for: input.kind).replacingOccurrences(of: "from a secretary's notes", with: "from a transcript")
+                .replacingOccurrences(of: "from a note-taker's notes", with: "from a transcript")
+                .replacingOccurrences(of: "where the notes are unclear", with: "where the transcript is unclear")
+                .replacingOccurrences(of: "anywhere the notes are unclear", with: "anywhere the transcript is unclear"))
+            The transcript was made automatically, so expect some misheard words; don't guess at them, mark them [CHECK].
+
+            MEETING
+            Title: \(input.title)
+            Date: \(input.date.formatted(date: .long, time: .shortened))
+            Length: \(input.duration.clock)
+            \(input.kind == .board ? "Present" : "People"): \(input.people.isEmpty ? "[not recorded]" : input.people.joined(separator: ", "))
+
+            """
+        if !input.motionMarks.isEmpty {
+            let label = input.kind == .board ? "The secretary marked a motion near" : "The note-taker marked important moments near"
+            text += "\(label): \(input.motionMarks.map(\.clock).joined(separator: ", "))\n\n"
+        }
+        text += "TRANSCRIPT (time, speaker: words)\n"
+        if input.lines.isEmpty { text += noSpeech + "\n" }
+        for line in input.lines { text += "[\(line.time.clock)] \(line.speaker): \(line.text)\n" }
+        return text
+    }
+
     // MARK: Outline fallback
 
     /// What to write when Apple Intelligence can't: an outline built from the transcript.

@@ -92,4 +92,30 @@ final class MinutesWriterTests: XCTestCase {
         XCTAssertEqual(MinutesWriterError.contentFilter.localizedDescription,
                        "Apple Intelligence's safety filter flagged this meeting, which it often does by mistake on ordinary talk")
     }
+
+    func testClaudeRequestForABoardMeetingHasTheDetailsAndWholeTranscript() {
+        let text = MinutesWriter.claudeRequest(input(.board, lines: chat, marks: [30, 3725],
+                                                     attendees: [("Maria Lopez", "Chair")]))
+        XCTAssertTrue(text.hasPrefix("Please write formal board meeting minutes from the transcript below."))
+        XCTAssertTrue(text.contains("You write formal minutes for a nonprofit or HOA board meeting from a transcript."))
+        XCTAssertTrue(text.contains("Leave a [CHECK] marker anywhere the transcript is unclear."))
+        XCTAssertFalse(text.contains("notes"), "the request is about a transcript, not a secretary's notes")
+        XCTAssertTrue(text.contains("Title: Planning chat\n"))
+        XCTAssertTrue(text.contains("Present: Maria Lopez (Chair)\n"))
+        XCTAssertTrue(text.contains("The secretary marked a motion near: 0:30, 1:02:05\n"))
+        XCTAssertTrue(text.contains("TRANSCRIPT (time, speaker: words)\n[0:00] Maria: So the fundraiser venue fell through.\n"))
+        XCTAssertTrue(text.hasSuffix("[1:10] Guest 1: The weather has been strange lately.\n"))
+    }
+
+    func testClaudeRequestForAnAdHocMeeting() {
+        let text = MinutesWriter.claudeRequest(input(.adHoc, lines: chat))
+        XCTAssertTrue(text.hasPrefix("Please write a meeting summary from the transcript below. Reply with just the summary"))
+        XCTAssertTrue(text.contains("People: Maria, Guest 1\n"), "falls back to who spoke")
+        XCTAssertFalse(text.contains("marked"), "no marks, no line about them")
+        XCTAssertFalse(text.contains("notes"))
+    }
+
+    func testClaudeRequestWithNoSpeechSaysSo() {
+        XCTAssertTrue(MinutesWriter.claudeRequest(input(.board, lines: [])).hasSuffix(MinutesWriter.noSpeech + "\n"))
+    }
 }
