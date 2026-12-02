@@ -69,6 +69,14 @@ In Xcode:
    - First time: on the iPhone, turn on **Settings › Privacy & Security › Developer Mode**, then trust your profile in **Settings › General › VPN & Device Management**.
    - With a free Apple ID the iPhone app stops opening after **7 days**. Plug in and press ⌘R again to renew it; your saved voices and meetings stay.
 
+**TestFlight (paid developer account).** To install on your iPhone from the TestFlight app instead of a cable, with builds that last 90 days:
+
+1. Once: in [App Store Connect](https://appstoreconnect.apple.com), **My Apps › + › New App**, platform iOS, with the bundle ID from your `Config/Local.xcconfig`. Your Apple ID must be added in Xcode › Settings › Accounts.
+2. Each build: run `Tools/testflight.sh`. It regenerates the project, archives a Release build with the current time as the build number (`yyyymmddHHMM`), and uploads it. `Tools/testflight.sh --no-upload` archives only, to check signing.
+3. After App Store Connect finishes processing (usually 10 to 15 minutes), install it from the TestFlight app on the iPhone. The first time, add yourself under **TestFlight › Internal Testing**.
+
+The app declares `ITSAppUsesNonExemptEncryption = NO`, so uploads don't stop on the export-compliance question. A TestFlight install has its own copy of saved members and meetings, separate from a build installed from Xcode under a different bundle ID.
+
 **Keep the project current after every `git pull`.** `Minits.xcodeproj` is generated, not committed, so an old copy doesn't know about new packages or files. With the hooks turned on (`git config core.hooksPath .githooks`, once per clone), git runs `xcodegen` for you after `git pull`, `git merge`, switching branches and `git rebase`, including when you pull from Xcode. If Xcode is open, it reloads the project. Without the hooks, run `xcodegen` yourself after every pull. If `xcodegen` isn't installed, the hook says so and the pull still goes through. Check whether the hooks are on with `git config core.hooksPath` (it prints `.githooks`).
 
 If you skip the regenerate, the build fails. It fails with *Unable to resolve module dependency: 'SK1Tokens'*, or, after a file was removed or added, *Build input file cannot be found: '…/Minits/UI/Theme.swift'*. Xcode fetches the Swift packages (FluidAudio, SK1Kit) on the first build after that. When `project.yml` raises a package's version and Xcode keeps the old one (for example *Cannot find 'SKTextField' in scope* while SK1Kit still shows 0.2.0 under Package Dependencies), use **File › Packages › Update to Latest Package Versions**; if it still can't resolve them, use **File › Packages › Reset Package Caches**.
@@ -105,6 +113,7 @@ MinitsRecordingWidget/      Widget extension (iOS): draws the recording's Live A
   Assets.xcassets/AppIcon.appiconset  The app icon: iOS light and dark (1024 px), Mac at every size
   Eval/                     Speaker-attribution scoring and labeling (not part of the app; used by tests and the eval tool)
 Tools/app-icon/             Draws the app icon (make_icon.py) and renders it into Minits/Assets.xcassets/AppIcon.appiconset (render.js)
+Tools/testflight.sh         Archives a Release iPhone build and uploads it to App Store Connect for TestFlight
 Tools/minits-eval/          `minits-eval` command-line tool (macOS): check, label, spotcheck, run, compare
 Tests/MinitsEvalTests/      Unit tests for Eval/ (run on a Mac, no iPhone needed, no FluidAudio)
 Tests/MinitsTests/          Tests for Voice/ and Minutes/ (VoiceTuning, model download progress, a VoiceEngine snapshot test, the outline fallback; needs FluidAudio + a Mac)
