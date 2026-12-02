@@ -24,6 +24,9 @@ struct MinutesView: View {
     @State private var progress = MinutesView.startingProgress
     @State private var errorText: String?
     @State private var confirmingRedo = false
+    @State private var confirmingPaste = false
+    /// Set after Copy for Claude, so the screen says what to do next.
+    @State private var copiedForClaude = false
     #if os(macOS)
     @State private var savingPDF = false
     #endif
@@ -65,8 +68,50 @@ struct MinutesView: View {
                     }
                     .buttonStyle(.sk1Key(.orange, size: .large))
                 }
+                claudeKeys
             }
             .padding(20)
+        }
+    }
+
+    /// Copy the request for Claude, and paste what Claude wrote back in as the draft.
+    private var claudeKeys: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    copyForClaude()
+                } label: {
+                    Text("Copy for Claude")
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .buttonStyle(.sk1Key(.cream, size: .large))
+                Button {
+                    if meeting.minutes == nil { pasteFromClaude() } else { confirmingPaste = true }
+                } label: {
+                    Label("Paste", systemImage: "arrow.down.doc")
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .buttonStyle(.sk1Key(.cream, size: .large))
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .disabled(working)
+            if copiedForClaude {
+                note(.success, "Copied",
+                     "The request and the whole transcript are copied. Paste them into Claude, copy its reply, then tap Paste.")
+            } else {
+                Text("Or have Claude write it: Copy for Claude copies a request with the whole transcript for you to paste into Claude. Paste puts its reply here.")
+                    .sk1Hint()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .confirmationDialog("Replace the draft with what you copied?", isPresented: $confirmingPaste,
+                            titleVisibility: .visible) {
+            Button("Replace my draft", role: .destructive) { pasteFromClaude() }
+            Button("Keep this draft", role: .cancel) {}
+        } message: {
+            Text("Any edits you made here will be replaced.")
         }
     }
 
@@ -150,6 +195,7 @@ struct MinutesView: View {
                 }
                 .buttonStyle(.sk1Key(.orange, size: .large))
             }
+            claudeKeys
         }
         .padding(20)
         .onDisappear { try? context.save() }
@@ -192,15 +238,7 @@ struct MinutesView: View {
         working = true
         errorText = nil
         progress = Self.startingProgress
-        let byID = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0) })
-        let input = MinutesInput(
-            kind: meeting.kind,
-            title: meeting.title,
-            date: meeting.startedAt,
-            duration: meeting.durationSeconds,
-            attendees: meeting.attendeeIDs.compactMap { byID[$0] }.map { (name: $0.name, role: $0.role) },
-            lines: meeting.linesForWriteUp.map { .init(time: $0.start, speaker: $0.speakerName, text: $0.text) },
-            motionMarks: meeting.motionMarks)
+        let input = writeUpInput
         do {
             let text = try await MinutesWriter.draft(input) { update in
                 Task { @MainActor in progress = update }
@@ -212,6 +250,53 @@ struct MinutesView: View {
             meeting.minutes = MinutesWriter.outline(input)
         }
         working = false
+    }
+
+    /// The meeting as the writers read it: who was there, the marks, and the lines that aren't set aside.
+    private var writeUpInput: MinutesInput {
+        let byID = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0) })
+        return MinutesInput(
+            kind: meeting.kind,
+            title: meeting.title,
+            date: meeting.startedAt,
+            duration: meeting.durationSeconds,
+            attendees: meeting.attendeeIDs.compactMap { byID[$0] }.map { (name: $0.name, role: $0.role) },
+            lines: meeting.linesForWriteUp.map { .init(time: $0.start, speaker: $0.speakerName, text: $0.text) },
+            motionMarks: meeting.motionMarks)
+    }
+
+    private func copyForClaude() {
+        setClipboard(MinutesWriter.claudeRequest(writeUpInput))
+        copiedForClaude = true
+    }
+
+    private func pasteFromClaude() {
+        #if os(iOS)
+        let pasted = UIPasteboard.general.string
+        #else
+        let pasted = NSPasteboard.general.string(forType: .string)
+        #endif
+        guard let text = pasted?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            errorText = "There's nothing to paste. Copy Claude's reply first, then tap Paste."
+            return
+        }
+        if text.hasPrefix("Please write formal board meeting minutes") || text.hasPrefix("Please write a meeting summary") {
+            errorText = "That's the request you copied for Claude, not its reply. Paste it into Claude first, copy what it writes, then tap Paste."
+            return
+        }
+        meeting.minutes = text
+        errorText = nil
+        copiedForClaude = false
+        try? context.save()
+    }
+
+    private func setClipboard(_ text: String) {
+        #if os(iOS)
+        UIPasteboard.general.string = text
+        #else
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
     }
 
     private func copy() {

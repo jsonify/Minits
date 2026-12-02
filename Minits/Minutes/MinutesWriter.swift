@@ -51,6 +51,19 @@ struct DraftProgress: Sendable, Equatable {
     }
 }
 
+/// Why a draft couldn't be written, in words for the person reading the Minutes screen.
+enum MinutesWriterError: LocalizedError {
+    /// Apple Intelligence's safety filter refused the meeting. It often does by mistake on ordinary talk.
+    case contentFilter
+
+    var errorDescription: String? {
+        switch self {
+        case .contentFilter:
+            return "Apple Intelligence's safety filter flagged this meeting, which it often does by mistake on ordinary talk"
+        }
+    }
+}
+
 /// Drafts minutes (board meetings) or a summary (ad-hoc meetings) on-device. Uses Apple Intelligence
 /// (Foundation Models, iOS 26 / macOS 26) when the device supports it; otherwise builds an outline
 /// from the transcript for you to finish.
@@ -100,22 +113,33 @@ enum MinutesWriter {
     ) async throws -> String {
         // The on-device model has a small context window, so read the meeting in pieces,
         // take notes on each, then write the minutes from the notes.
+        // The default guardrails often refuse ordinary meeting talk (money, health, disputes, a garbled line).
+        // Summarizing the user's own transcript is a content transformation, which Apple's gentler setting is for.
+        let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
         let chunks = chunk(input.lines, maxCharacters: 6_000)
         var notes: [String] = []
+        var skipped: [[MinutesInput.Line]] = []
         for (index, piece) in chunks.enumerated() {
             progress(.reading(part: index, of: chunks.count))
-            let session = LanguageModelSession(instructions: Prompts.notes(for: input.kind))
+            let session = LanguageModelSession(model: model, instructions: Prompts.notes(for: input.kind))
             let text = piece.map { "[\($0.time.clock)] \($0.speaker): \($0.text)" }.joined(separator: "\n")
             let marks = input.motionMarks
                 .filter { mark in piece.contains { abs($0.time - mark) < 120 } }
                 .map(\.clock)
             let hint = marks.isEmpty ? "" : "\n" + Prompts.markHint(for: input.kind, at: marks)
-            let response = try await session.respond(to: text + hint)
-            notes.append(response.content)
+            do {
+                let response = try await session.respond(to: text + hint)
+                notes.append(response.content)
+            } catch let error as LanguageModelSession.GenerationError where isRefusal(error) {
+                // One flagged piece shouldn't cost the whole draft: leave a gap the reader can fill in.
+                skipped.append(piece)
+                notes.append(Prompts.skippedNotes(for: piece))
+            }
         }
+        if skipped.count == chunks.count { throw MinutesWriterError.contentFilter }
 
         progress(.writing(input.kind, afterParts: chunks.count))
-        let session = LanguageModelSession(instructions: Prompts.document(for: input.kind))
+        let session = LanguageModelSession(model: model, instructions: Prompts.document(for: input.kind))
         let prompt = """
             Meeting: \(input.title)
             Date: \(input.date.formatted(date: .long, time: .shortened))
@@ -125,8 +149,20 @@ enum MinutesWriter {
             Notes:
             \(notes.enumerated().map { "Part \($0.offset + 1):\n\($0.element)" }.joined(separator: "\n\n"))
             """
-        let response = try await session.respond(to: prompt)
-        return response.content
+        do {
+            let response = try await session.respond(to: prompt)
+            return response.content + skippedFooter(skipped)
+        } catch let error as LanguageModelSession.GenerationError where isRefusal(error) {
+            throw MinutesWriterError.contentFilter
+        }
+    }
+
+    @available(iOS 26.0, macOS 26.0, *)
+    private static func isRefusal(_ error: LanguageModelSession.GenerationError) -> Bool {
+        switch error {
+        case .guardrailViolation, .refusal: return true
+        default: return false
+        }
     }
     #endif
 
@@ -156,6 +192,11 @@ enum MinutesWriter {
                     Even a casual conversation has topics: always list what was talked about.
                     """
             }
+        }
+
+        /// Stands in for the notes on a piece the model refused, so the minutes keep their place for it.
+        static func skippedNotes(for piece: [MinutesInput.Line]) -> String {
+            "[CHECK] The part from \(MinutesWriter.span(of: piece)) couldn't be summarized. Fill it in from the transcript."
         }
 
         static func markHint(for kind: MeetingKind, at marks: [String]) -> String {
@@ -208,6 +249,56 @@ enum MinutesWriter {
             size += length
         }
         return chunks
+    }
+
+    /// The time span a piece of transcript covers, e.g. "12:30–18:05".
+    static func span(of piece: [MinutesInput.Line]) -> String {
+        guard let first = piece.first, let last = piece.last else { return "" }
+        return "\(first.time.clock)–\(last.time.clock)"
+    }
+
+    /// Added under a draft when some pieces were skipped, so the gap can't go unnoticed.
+    static func skippedFooter(_ skipped: [[MinutesInput.Line]]) -> String {
+        guard !skipped.isEmpty else { return "" }
+        let spans = skipped.map(span(of:)).joined(separator: ", ")
+        return "\n\n[CHECK] Apple Intelligence's content filter wouldn't summarize \(spans). "
+            + "Fill in that part from the transcript."
+    }
+
+    // MARK: Request for Claude
+
+    /// A request to paste into Claude (or another assistant): what to write, the meeting's details and the whole
+    /// transcript. Copied only when the person asks, so the meeting leaves the device only that way.
+    static func claudeRequest(_ input: MinutesInput) -> String {
+        let what = input.kind == .board ? "formal board meeting minutes" : "a meeting summary"
+        let doc = input.kind == .board ? "minutes" : "summary"
+        var text = """
+            Please write \(what) from the transcript below.
+            Reply with the \(doc) and nothing else: start with its first heading and end with its last line. \
+            No introduction, no closing remarks, no questions, no offers of further help, and no code block around it. \
+            If something is unclear, mark it [CHECK] in place instead of asking. I'll paste your reply straight into the app.
+
+            \(Prompts.document(for: input.kind).replacingOccurrences(of: "from a secretary's notes", with: "from a transcript")
+                .replacingOccurrences(of: "from a note-taker's notes", with: "from a transcript")
+                .replacingOccurrences(of: "where the notes are unclear", with: "where the transcript is unclear")
+                .replacingOccurrences(of: "anywhere the notes are unclear", with: "anywhere the transcript is unclear"))
+            The transcript was made automatically, so expect some misheard words; don't guess at them, mark them [CHECK].
+
+            MEETING
+            Title: \(input.title)
+            Date: \(input.date.formatted(date: .long, time: .shortened))
+            Length: \(input.duration.clock)
+            \(input.kind == .board ? "Present" : "People"): \(input.people.isEmpty ? "[not recorded]" : input.people.joined(separator: ", "))
+
+            """
+        if !input.motionMarks.isEmpty {
+            let label = input.kind == .board ? "The secretary marked a motion near" : "The note-taker marked important moments near"
+            text += "\(label): \(input.motionMarks.map(\.clock).joined(separator: ", "))\n\n"
+        }
+        text += "TRANSCRIPT (time, speaker: words)\n"
+        if input.lines.isEmpty { text += noSpeech + "\n" }
+        for line in input.lines { text += "[\(line.time.clock)] \(line.speaker): \(line.text)\n" }
+        return text
     }
 
     // MARK: Outline fallback
