@@ -130,6 +130,40 @@ final class ScreenSnapshotTests: XCTestCase {
                 AnyView(SplitLineSheet(text: "anything there? Oh, yeah, um,", start: 22, end: 25,
                                        wordStarts: [22.1, 22.6, 23.4, 23.8, 24.3], cut: 2) { _ in })
             },
+            Screen(name: "31-review-background-open", inNavigationStack: false) { f in
+                AnyView(ScrollView {
+                    BackgroundTray(lines: f.review.reviewItems.background, playingLineID: nil, startOpen: true,
+                                   play: { _ in }, keep: { _ in }, delete: { _ in })
+                        .padding(20)
+                }
+                .sk1Chassis())
+            },
+            Screen(name: "32-review-voice-open", inNavigationStack: false) { f in
+                AnyView(ScrollView {
+                    VoiceGroupCard(group: f.review.reviewItems.voices[0], members: f.members, playingLineID: nil,
+                                   startOpen: true, play: { _ in }, choose: { _, _ in }, keep: { _ in },
+                                   name: { _ in }, delete: { _ in })
+                        .padding(20)
+                }
+                .sk1Chassis())
+            },
+            Screen(name: "33-delete-voice", inNavigationStack: false) { _ in
+                AnyView(ConfirmSheet(
+                    title: "Delete every line from Guest 1?",
+                    message: "All 3 lines from this voice come out of the transcript, and the minutes you draft from now on won't include them. The recording stays as it is. This can't be undone.",
+                    confirmTitle: "Delete", confirmSymbol: "trash", cancelTitle: "Keep") {}
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .sk1Chassis())
+            },
+            Screen(name: "34-redo-transcript", inNavigationStack: false) { _ in
+                AnyView(ConfirmSheet(
+                    title: "Redo who said what?",
+                    message: "Minits will make the transcript again from the recording, with the voices it knows now. Names you've picked, lines you've split or deleted and anything set aside as background start over. Anything you've written in the minutes stays as it is.",
+                    confirmTitle: "Redo the transcript", confirmSymbol: "arrow.clockwise",
+                    cancelTitle: "Keep this one") {}
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .sk1Chassis())
+            },
         ]
 
         for screen in screens {

@@ -50,7 +50,7 @@ struct MinutesView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if !meeting.linesNeedingReview.isEmpty {
                     note(.warning, "To check",
-                         "\(meeting.linesNeedingReview.count) lines still need a speaker check. You can draft now and fix names later.")
+                         "\(meeting.reviewItemCount) still to check in Review. You can draft now and fix names later; talk set aside as background is left out.")
                 }
                 if let errorText {
                     note(.danger, "Error", errorText)
@@ -199,7 +199,7 @@ struct MinutesView: View {
             date: meeting.startedAt,
             duration: meeting.durationSeconds,
             attendees: meeting.attendeeIDs.compactMap { byID[$0] }.map { (name: $0.name, role: $0.role) },
-            lines: meeting.sortedLines.map { .init(time: $0.start, speaker: $0.speakerName, text: $0.text) },
+            lines: meeting.linesForWriteUp.map { .init(time: $0.start, speaker: $0.speakerName, text: $0.text) },
             motionMarks: meeting.motionMarks)
         do {
             let text = try await MinutesWriter.draft(input) { update in

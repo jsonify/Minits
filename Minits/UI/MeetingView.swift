@@ -24,6 +24,7 @@ struct MeetingView: View {
     @State private var didPickTab = false
     @State private var renaming = false
     @State private var confirmingDelete = false
+    @State private var confirmingRedo = false
 
     /// `initialTab` opens a finished meeting on that tab instead of picking one (Review if lines need a check, else
     /// the write-up if there is one, else the transcript).
@@ -78,6 +79,9 @@ struct MeetingView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button("Rename…") { renaming = true }
+                        if meeting.status != .failed {
+                            Button("Redo who said what…") { confirmingRedo = true }
+                        }
                         Button("Delete meeting…", role: .destructive) { confirmingDelete = true }
                     } label: {
                         Label("Edit", systemImage: "ellipsis.circle")
@@ -90,6 +94,18 @@ struct MeetingView: View {
                 meeting.title = title
                 try? context.save()
             }
+        }
+        .confirmSheet(
+            isPresented: $confirmingRedo,
+            title: "Redo who said what?",
+            message: "Minits will make the transcript again from the recording, with the voices it knows now. Names you've picked, lines you've split or deleted and anything set aside as background start over. Anything you've written in the \(meeting.kind.documentName.lowercased()) stays as it is.",
+            confirmTitle: "Redo the transcript",
+            confirmSymbol: "arrow.clockwise",
+            cancelTitle: "Keep this one"
+        ) {
+            meeting.errorMessage = nil
+            meeting.status = .processing
+            try? context.save()
         }
         .confirmationDialog("Delete \(meeting.title)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete meeting", role: .destructive) { delete() }
@@ -112,7 +128,7 @@ struct MeetingView: View {
     private func option(_ tab: Tab) -> SKSegmented<Tab>.Option {
         switch tab {
         case .review:
-            let count = meeting.linesNeedingReview.count
+            let count = meeting.reviewItemCount
             return .init(tab, tab.rawValue, badge: count > 0 ? "\(count)" : nil)
         case .transcript:
             return .init(tab, tab.rawValue)
@@ -193,7 +209,8 @@ struct MeetingView: View {
         meeting.status = .processing
         let voices = members
             .filter { meeting.attendeeIDs.contains($0.id) }
-            .compactMap { member in member.embedding.map { EnrolledVoice(id: member.id, name: member.name, embedding: $0) } }
+            .filter(\.hasVoice)
+            .map { EnrolledVoice(id: $0.id, name: $0.name, embeddings: $0.voiceprints) }
         let url = meeting.audioURL
 
         do {
@@ -210,9 +227,13 @@ struct MeetingView: View {
                 line.needsReview = draft.needsReview
                 line.reviewNote = draft.reviewNote
                 line.wordStarts = draft.wordStarts
+                line.reviewKindRaw = draft.reviewKind?.rawValue
+                line.voiceGroup = draft.voiceGroup
+                line.embedding = draft.voiceprint
                 return line
             }
-            meeting.status = meeting.linesNeedingReview.isEmpty ? .ready : .needsReview
+            meeting.updateReviewStatus()
+            meeting.learnVoices(from: members)
             UserDefaults.standard.set(true, forKey: "modelsReady")
         } catch {
             meeting.errorMessage = error.localizedDescription

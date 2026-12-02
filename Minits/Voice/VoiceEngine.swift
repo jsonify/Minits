@@ -1,12 +1,6 @@
+import AVFoundation
 import FluidAudio
 import Foundation
-
-/// A member's saved voiceprint, passed into the engine.
-struct EnrolledVoice: Sendable {
-    let id: UUID
-    let name: String
-    let embedding: [Float]
-}
 
 /// One line of the finished transcript, before it's saved.
 struct ProcessedLine: Sendable {
@@ -21,6 +15,12 @@ struct ProcessedLine: Sendable {
     var reviewNote: String?
     /// When each word of `text` starts, in seconds.
     var wordStarts: [Double] = []
+    /// How Review asks about it (nil when it doesn't need a check).
+    var reviewKind: ReviewKind?
+    /// Lines from the same voice share a group, so Review can ask about them once.
+    var voiceGroup: String?
+    /// The line's own voiceprint, kept so a checked meeting can teach Minits how each member sounds.
+    var voiceprint: [Float]?
 }
 
 enum ProcessingStage: Sendable, Equatable {
@@ -155,16 +155,6 @@ struct ModelDownloadProgress: Sendable, Equatable {
     }
 }
 
-/// Tuning knobs for voice matching (cosine similarity of WeSpeaker voiceprints), broken out so the
-/// eval CLI can override them without touching `VoiceEngine` itself.
-/// Same person usually scores well above 0.5; different people usually below 0.3.
-struct VoiceTuning: Sendable {
-    var acceptSimilarity: Float = 0.40    // below this, a cluster stays "Guest"
-    var sureSimilarity: Float = 0.50      // below this, the line is flagged for review
-    var minimumMargin: Float = 0.06       // best vs runner-up gap; smaller gets flagged
-    var overrideGap: Float = 0.10         // a line's best match must clear its cluster's score by this to override it
-}
-
 enum VoiceEngineError: LocalizedError {
     case sampleTooShort
     case noVoiceFound
@@ -268,15 +258,7 @@ actor VoiceEngine {
 
     /// How alike two voiceprints are (−1…1). Used to warn when two members sound similar.
     nonisolated static func similarity(_ a: [Float], _ b: [Float]) -> Float {
-        guard a.count == b.count, !a.isEmpty else { return 0 }
-        var dot: Float = 0, na: Float = 0, nb: Float = 0
-        for i in a.indices {
-            dot += a[i] * b[i]
-            na += a[i] * a[i]
-            nb += b[i] * b[i]
-        }
-        let denom = (na.squareRoot() * nb.squareRoot())
-        return denom > 0 ? dot / denom : 0
+        VoiceMath.similarity(a, b)
     }
 
     // MARK: Meeting processing
@@ -304,10 +286,10 @@ actor VoiceEngine {
         for segment in segments where centroids[segment.speakerId] == nil {
             centroids[segment.speakerId] = segment.embedding
         }
-        let clusterToMember = assignClusters(centroids, to: voices)
+        let matches = SpeakerAttribution.matchClusters(centroids, to: voices, tuning: tuning)
 
-        // Per-line voiceprints let a single line overrule its cluster when the voice clearly
-        // belongs to someone else, and tell us which lines deserve a second look.
+        // Per-line voiceprints let a single line overrule its cluster when the voice clearly belongs to someone
+        // else, tell us which lines deserve a second look, and teach Minits each member's voice once checked.
         let embeddable = segments.indices.filter { segments[$0].durationSeconds >= 1.0 }
         var lineEmbeddings: [Int: [Float]] = [:]
         if !embeddable.isEmpty, !voices.isEmpty {
@@ -317,8 +299,14 @@ actor VoiceEngine {
                 Double(segments[$0].startTimeSeconds)..<Double(segments[$0].endTimeSeconds)
             }
             let vectors = try await diarizer.embedSpans(audioSource: source, spans: spans)
-            for (index, vector) in zip(embeddable, vectors) { lineEmbeddings[index] = vector }
+            for (index, vector) in zip(embeddable, vectors) where vector.contains(where: { $0 != 0 }) {
+                lineEmbeddings[index] = vector
+            }
         }
+        // How loud each stretch is: background voices are much quieter than the people at the table.
+        let loudness = Self.loudness(of: url, spans: segments.map {
+            Double($0.startTimeSeconds)..<Double($0.endTimeSeconds)
+        })
 
         // 3. What was said.
         progress(.transcribing(0))
@@ -341,89 +329,73 @@ actor VoiceEngine {
         progress(.transcribing(1))
         let words = buildWordTimings(from: transcript.tokenTimings ?? [])
 
-        // 4. Stitch words onto speaker segments.
+        // 4. Stitch words onto speaker segments, and decide who said each.
         progress(.assembling)
-        var guestNumbers: [String: Int] = [:]
-        var drafts: [ProcessedLine] = []
         let wordsBySegment = Self.assign(words: words, to: segments)
+        let spoken = segments.indices.filter { !(wordsBySegment[$0] ?? []).isEmpty }
+        let evidence = spoken.map { index in
+            SegmentEvidence(
+                cluster: segments[index].speakerId,
+                start: Double(segments[index].startTimeSeconds), end: Double(segments[index].endTimeSeconds),
+                wordCount: wordsBySegment[index]?.count ?? 0,
+                embedding: lineEmbeddings[index],
+                loudness: loudness?[index] ?? nil)
+        }
+        let attributions = SpeakerAttribution.attribute(evidence, matches: matches, voices: voices, tuning: tuning)
 
-        for (index, segment) in segments.enumerated() {
+        var drafts: [ProcessedLine] = []
+        for (index, who) in zip(spoken, attributions) {
+            let segment = segments[index]
             let segmentWords = wordsBySegment[index] ?? []
-            let text = segmentWords.map(\.word).joined(separator: " ")
-            guard !text.isEmpty else { continue }
-
-            var line = ProcessedLine(
+            drafts.append(ProcessedLine(
                 start: Double(segment.startTimeSeconds), end: Double(segment.endTimeSeconds),
-                text: text, speakerID: nil, speakerName: "", alternateSpeakerID: nil,
-                confidence: 0, needsReview: false, reviewNote: nil,
-                wordStarts: segmentWords.map { Double($0.startTime) })
-
-            let cluster = clusterToMember[segment.speakerId]
-            var chosen = cluster?.id
-            var chosenScore = cluster?.score ?? 0
-
-            if let vector = lineEmbeddings[index] {
-                let ranked = voices
-                    .map { ($0.id, Self.similarity(vector, $0.embedding)) }
-                    .sorted { $0.1 > $1.1 }
-                if let best = ranked.first {
-                    let clusterScore = ranked.first { $0.0 == cluster?.id }?.1 ?? -1
-                    if best.1 >= tuning.sureSimilarity, best.1 - clusterScore > tuning.overrideGap {
-                        chosen = best.0          // this line clearly sounds like someone else
-                    }
-                    chosenScore = ranked.first { $0.0 == chosen }?.1 ?? chosenScore
-                    let runnerUp = ranked.first { $0.0 != chosen }
-                    line.alternateSpeakerID = runnerUp?.0
-                    if chosen != nil, let runnerUp, chosenScore - runnerUp.1 < tuning.minimumMargin {
-                        line.needsReview = true
-                        line.reviewNote = "Two members sound alike here"
-                    }
-                }
-            }
-
-            if let chosen, let voice = voices.first(where: { $0.id == chosen }) {
-                line.speakerID = chosen
-                line.speakerName = voice.name
-                if chosenScore < tuning.sureSimilarity, !line.needsReview {
-                    line.needsReview = true
-                    line.reviewNote = "Not sure who's speaking"
-                }
-            } else {
-                let number = guestNumbers[segment.speakerId] ?? (guestNumbers.count + 1)
-                guestNumbers[segment.speakerId] = number
-                line.speakerName = "Guest \(number)"
-                line.needsReview = true
-                line.reviewNote = "Voice isn't on file"
-            }
-            line.confidence = Double(max(0, min(1, (chosenScore - 0.2) / 0.6)))
-            drafts.append(line)
+                text: segmentWords.map(\.word).joined(separator: " "),
+                speakerID: who.speakerID, speakerName: who.speakerName,
+                alternateSpeakerID: who.alternateSpeakerID,
+                confidence: Double(max(0, min(1, (who.score - 0.2) / 0.6))),
+                needsReview: who.needsReview, reviewNote: who.reviewNote,
+                wordStarts: segmentWords.map { Double($0.startTime) },
+                reviewKind: who.reviewKind, voiceGroup: who.voiceGroup,
+                voiceprint: lineEmbeddings[index]))
         }
 
         guard !drafts.isEmpty else { throw VoiceEngineError.nothingTranscribed }
         return Self.mergeShortTurns(drafts)
     }
 
-    // MARK: Matching helpers
+    // MARK: Helpers
 
-    /// Greedy one-to-one match: the most similar cluster/member pair is locked in first.
-    private func assignClusters(
-        _ centroids: [String: [Float]], to voices: [EnrolledVoice]
-    ) -> [String: (id: UUID, score: Float)] {
-        var pairs: [(cluster: String, member: UUID, score: Float)] = []
-        for (cluster, centroid) in centroids {
-            for voice in voices {
-                pairs.append((cluster, voice.id, Self.similarity(centroid, voice.embedding)))
+    /// The RMS level of each span of the recording (nil for a span it couldn't measure), or nil if the file can't be
+    /// read. Reads one span at a time, so a long meeting never sits in memory.
+    private static func loudness(of url: URL, spans: [Range<Double>]) -> [Float?]? {
+        guard let file = try? AVAudioFile(forReading: url) else { return nil }
+        let rate = file.processingFormat.sampleRate
+        let length = file.length
+        var levels: [Float?] = []
+        levels.reserveCapacity(spans.count)
+        for span in spans {
+            let first = AVAudioFramePosition(max(0, span.lowerBound) * rate)
+            let last = min(length, AVAudioFramePosition(span.upperBound * rate))
+            guard last > first, let buffer = AVAudioPCMBuffer(
+                pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(last - first)) else {
+                levels.append(nil)
+                continue
             }
+            do {
+                file.framePosition = first
+                try file.read(into: buffer, frameCount: AVAudioFrameCount(last - first))
+            } catch {
+                return nil
+            }
+            guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else {
+                levels.append(nil)
+                continue
+            }
+            var sum: Float = 0
+            for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
+            levels.append((sum / Float(buffer.frameLength)).squareRoot())
         }
-        pairs.sort { $0.score > $1.score }
-        var result: [String: (id: UUID, score: Float)] = [:]
-        var usedMembers = Set<UUID>()
-        for pair in pairs where pair.score >= tuning.acceptSimilarity {
-            guard result[pair.cluster] == nil, !usedMembers.contains(pair.member) else { continue }
-            result[pair.cluster] = (pair.member, pair.score)
-            usedMembers.insert(pair.member)
-        }
-        return result
+        return levels
     }
 
     /// Puts each word on the speaker segment it overlaps most, or the nearest one.
@@ -452,15 +424,27 @@ actor VoiceEngine {
         return result
     }
 
-    /// Joins back-to-back pieces from the same person into one readable line.
-    private static func mergeShortTurns(_ lines: [ProcessedLine]) -> [ProcessedLine] {
+    /// Joins back-to-back pieces from the same person into one readable line. Lines Review asks about one at a time
+    /// stay apart; lines it asks about as a voice (or as background) join others from the same voice, since one
+    /// answer covers them all anyway.
+    static func mergeShortTurns(_ lines: [ProcessedLine]) -> [ProcessedLine] {
         var merged: [ProcessedLine] = []
         for line in lines {
             if var last = merged.last,
                last.speakerName == line.speakerName,
                line.start - last.end < 1.5,
-               !last.needsReview, !line.needsReview,
+               last.needsReview == line.needsReview,
+               last.reviewKind == line.reviewKind,
+               last.reviewKind != .line,
+               !last.needsReview || last.voiceGroup == line.voiceGroup,
                last.text.count + line.text.count < 600 {
+                let lastSeconds = last.end - last.start, lineSeconds = line.end - line.start
+                switch (last.voiceprint, line.voiceprint) {
+                case let (a?, b?): last.voiceprint = VoiceMath.mean([a, b], weights: [lastSeconds, lineSeconds])
+                case let (nil, b?): last.voiceprint = b
+                default: break
+                }
+                if last.voiceGroup != line.voiceGroup { last.voiceGroup = nil }
                 last.end = line.end
                 last.text += " " + line.text
                 last.wordStarts += line.wordStarts

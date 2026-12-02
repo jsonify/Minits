@@ -95,31 +95,44 @@ struct ScreenFixtures {
         return meeting
     }
 
-    /// A short stretch of a board meeting: confident lines, a close call between two members, a guest, and a motion.
+    /// A short stretch of a board meeting: confident lines, a line that sounds like someone else, a close call, a
+    /// visitor asked about once for all their lines, background talk set aside, and a motion.
     private static func reviewLines(_ members: [Member]) -> [TranscriptLine] {
         let maria = members[0], dev = members[1], sam = members[2]
         func line(_ start: Double, _ length: Double, _ text: String, _ speaker: Member?, guest: String = "Guest 1",
-                  confidence: Double = 0.9, review: String? = nil, alternate: Member? = nil) -> TranscriptLine {
+                  confidence: Double = 0.9, review: String? = nil, kind: ReviewKind = .line, group: String? = nil,
+                  alternate: Member? = nil) -> TranscriptLine {
             let line = TranscriptLine(start: start, end: start + length, text: text)
             line.speakerID = speaker?.id
             line.speakerName = speaker?.name ?? guest
             line.confidence = confidence
             line.needsReview = review != nil
             line.reviewNote = review
+            line.reviewKindRaw = review == nil ? nil : kind.rawValue
+            line.voiceGroup = group
             line.alternateSpeakerID = alternate?.id
             return line
         }
+        let visitor = "Guest 1"
         return [
             line(12, 6, "Let's call the meeting to order. Everyone's here except Jo, who sent apologies.", maria),
             line(19, 9, "The treasurer's report is in your packet. We're about four hundred under budget for the quarter.",
                  dev),
-            line(29, 4, "Is that before or after the roof repair?", sam, confidence: 0.46, review: "Close call",
-                 alternate: dev),
+            line(29, 4, "Is that before or after the roof repair?", sam, confidence: 0.46,
+                 review: "Sounds more like Dev Patel", alternate: dev),
             line(34, 7, "After. The repair came in at eleven hundred, a bit less than the quote.", dev),
-            line(43, 5, "Sorry to interrupt, can I get anyone another round?", nil, confidence: 0.2,
-                 review: "Unknown voice"),
+            line(43, 2, "Can I get anyone another round?", nil, guest: "Guest 2", confidence: 0.1,
+                 review: "Sounds like background talk", kind: .background, group: "guest-S5"),
+            line(46, 1, "Two more for table six.", nil, guest: "Guest 3", confidence: 0.1,
+                 review: "Sounds like background talk", kind: .background, group: "guest-S6"),
+            line(52, 11, "Thanks for having me. I'm from the parks department, and I can take questions on the playground grant tonight.",
+                 nil, guest: visitor, confidence: 0.2, review: "Voice isn't on file", kind: .voice, group: "guest-S4"),
+            line(300, 6, "The grant covers equipment, not the surfacing.", nil, guest: visitor, confidence: 0.2,
+                 review: "Voice isn't on file", kind: .voice, group: "guest-S4"),
+            line(420, 4, "Applications close at the end of November.", nil, guest: visitor, confidence: 0.2,
+                 review: "Voice isn't on file", kind: .voice, group: "guest-S4"),
             line(600, 8, "I move that we approve the treasurer's report as presented.", sam, confidence: 0.52,
-                 review: "Close call", alternate: maria),
+                 review: "Two members sound alike here", alternate: maria),
             line(609, 3, "Second.", dev),
             line(613, 6, "All in favour? That's carried, five to nothing.", maria),
         ]
