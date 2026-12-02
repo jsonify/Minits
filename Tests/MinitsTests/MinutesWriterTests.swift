@@ -71,4 +71,25 @@ final class MinutesWriterTests: XCTestCase {
         XCTAssertEqual(MeetingKind(rawValue: "adHoc"), .adHoc)
         XCTAssertEqual(Meeting(title: "Old", attendeeIDs: []).kind, .board)
     }
+
+    func testSkippedPieceKeepsItsPlaceWithItsTimes() {
+        let piece = [MinutesInput.Line(time: 750, speaker: "Ann", text: "a"), MinutesInput.Line(time: 1085, speaker: "Bo", text: "b")]
+        XCTAssertEqual(MinutesWriter.span(of: piece), "12:30–18:05")
+        XCTAssertEqual(MinutesWriter.Prompts.skippedNotes(for: piece),
+                       "[CHECK] The part from 12:30–18:05 couldn't be summarized. Fill it in from the transcript.")
+    }
+
+    func testSkippedFooterListsEachGapAndIsEmptyWithoutOne() {
+        XCTAssertEqual(MinutesWriter.skippedFooter([]), "")
+        let a = [MinutesInput.Line(time: 0, speaker: "Ann", text: "a"), MinutesInput.Line(time: 300, speaker: "Ann", text: "b")]
+        let b = [MinutesInput.Line(time: 3600, speaker: "Bo", text: "c")]
+        XCTAssertEqual(MinutesWriter.skippedFooter([a, b]),
+                       "\n\n[CHECK] Apple Intelligence's content filter wouldn't summarize 0:00–5:00, 1:00:00–1:00:00. "
+                       + "Fill in that part from the transcript.")
+    }
+
+    func testContentFilterErrorReadsPlainly() {
+        XCTAssertEqual(MinutesWriterError.contentFilter.localizedDescription,
+                       "Apple Intelligence's safety filter flagged this meeting, which it often does by mistake on ordinary talk")
+    }
 }
