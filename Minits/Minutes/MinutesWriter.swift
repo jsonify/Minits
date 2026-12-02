@@ -271,9 +271,12 @@ enum MinutesWriter {
     /// transcript. Copied only when the person asks, so the meeting leaves the device only that way.
     static func claudeRequest(_ input: MinutesInput) -> String {
         let what = input.kind == .board ? "formal board meeting minutes" : "a meeting summary"
+        let doc = input.kind == .board ? "minutes" : "summary"
         var text = """
-            Please write \(what) from the transcript below. Reply with just the \(input.kind == .board ? "minutes" : "summary") \
-            as plain text, so I can paste it straight back into the app.
+            Please write \(what) from the transcript below.
+            Reply with the \(doc) and nothing else: start with its first heading and end with its last line. \
+            No introduction, no closing remarks, no questions, no offers of further help, and no code block around it. \
+            If something is unclear, mark it [CHECK] in place instead of asking. I'll paste your reply straight into the app.
 
             \(Prompts.document(for: input.kind).replacingOccurrences(of: "from a secretary's notes", with: "from a transcript")
                 .replacingOccurrences(of: "from a note-taker's notes", with: "from a transcript")

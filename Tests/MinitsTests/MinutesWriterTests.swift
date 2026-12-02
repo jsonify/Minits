@@ -96,7 +96,7 @@ final class MinutesWriterTests: XCTestCase {
     func testClaudeRequestForABoardMeetingHasTheDetailsAndWholeTranscript() {
         let text = MinutesWriter.claudeRequest(input(.board, lines: chat, marks: [30, 3725],
                                                      attendees: [("Maria Lopez", "Chair")]))
-        XCTAssertTrue(text.hasPrefix("Please write formal board meeting minutes from the transcript below."))
+        XCTAssertTrue(text.hasPrefix("Please write formal board meeting minutes from the transcript below.\nReply with the minutes and nothing else"))
         XCTAssertTrue(text.contains("You write formal minutes for a nonprofit or HOA board meeting from a transcript."))
         XCTAssertTrue(text.contains("Leave a [CHECK] marker anywhere the transcript is unclear."))
         XCTAssertFalse(text.contains("notes"), "the request is about a transcript, not a secretary's notes")
@@ -109,7 +109,8 @@ final class MinutesWriterTests: XCTestCase {
 
     func testClaudeRequestForAnAdHocMeeting() {
         let text = MinutesWriter.claudeRequest(input(.adHoc, lines: chat))
-        XCTAssertTrue(text.hasPrefix("Please write a meeting summary from the transcript below. Reply with just the summary"))
+        XCTAssertTrue(text.hasPrefix("Please write a meeting summary from the transcript below.\nReply with the summary and nothing else"))
+        XCTAssertTrue(text.contains("No introduction, no closing remarks, no questions"))
         XCTAssertTrue(text.contains("People: Maria, Guest 1\n"), "falls back to who spoke")
         XCTAssertFalse(text.contains("marked"), "no marks, no line about them")
         XCTAssertFalse(text.contains("notes"))
